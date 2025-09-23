@@ -1,22 +1,19 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Mic, MicOff, Wifi, WifiOff } from "lucide-react";
 
-export default function AudioStreamingApp() {
+export default function SimpleAudioStreamingApp() {
   const [isRecording, setIsRecording] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState("Disconnected");
-  const [audioLevel, setAudioLevel] = useState(0);
 
-  const mediaRecorderRef = useRef(null);
   const streamRef = useRef(null);
   const wsRef = useRef(null);
   const audioContextRef = useRef(null);
-  const analyserRef = useRef(null);
-  const animationFrameRef = useRef(null);
+  const processorRef = useRef(null);
 
   const connectWebSocket = () => {
     try {
-      wsRef.current = new WebSocket("ws://localhost:3001");
+      wsRef.current = new WebSocket("ws://127.0.0.1:3001/ws");
 
       wsRef.current.onopen = () => {
         setIsConnected(true);
@@ -51,79 +48,78 @@ export default function AudioStreamingApp() {
       });
 
       streamRef.current = stream;
+
+      // Create AudioContext for PCM processing
       audioContextRef.current = new (window.AudioContext ||
-        window.webkitAudioContext)();
-      analyserRef.current = audioContextRef.current.createAnalyser();
-      const source = audioContextRef.current.createMediaStreamSource(stream);
-      source.connect(analyserRef.current);
-      analyserRef.current.fftSize = 256;
-
-      monitorAudioLevel();
-
-      mediaRecorderRef.current = new MediaRecorder(stream, {
-        mimeType: "audio/webm;codecs=opus",
+        window.webkitAudioContext)({
+        sampleRate: 44100,
       });
 
-      mediaRecorderRef.current.ondataavailable = (event) => {
-        if (
-          event.data.size > 0 &&
-          wsRef.current &&
-          wsRef.current.readyState === WebSocket.OPEN
-        ) {
-          event.data.arrayBuffer().then((buffer) => {
-            wsRef.current.send(
-              JSON.stringify({
-                type: "audio_data",
-                data: Array.from(new Uint8Array(buffer)),
-                timestamp: Date.now(),
-              })
+      const source = audioContextRef.current.createMediaStreamSource(stream);
+
+      // Create ScriptProcessorNode for PCM data
+      processorRef.current = audioContextRef.current.createScriptProcessor(
+        4096,
+        1,
+        1
+      );
+
+      processorRef.current.onaudioprocess = (event) => {
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          const inputBuffer = event.inputBuffer;
+          const inputData = inputBuffer.getChannelData(0); // Get first channel
+
+          // Convert Float32Array to Int16Array (PCM 16-bit)
+          const pcmData = new Int16Array(inputData.length);
+          for (let i = 0; i < inputData.length; i++) {
+            pcmData[i] = Math.max(
+              -32768,
+              Math.min(32767, inputData[i] * 32767)
             );
-          });
+          }
+
+          wsRef.current.send(
+            JSON.stringify({
+              type: "audio_data",
+              format: "pcm16",
+              data: Array.from(pcmData),
+              sampleRate: audioContextRef.current.sampleRate,
+              channels: 1,
+              bitDepth: 16,
+              timestamp: Date.now(),
+            })
+          );
         }
       };
 
-      mediaRecorderRef.current.start(100);
+      // Connect the audio processing chain
+      source.connect(processorRef.current);
+      processorRef.current.connect(audioContextRef.current.destination);
+
       setIsRecording(true);
-    } catch {
+    } catch (error) {
+      console.error("Microphone access error:", error);
       alert("Could not access microphone. Please check permissions.");
     }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && isRecording) {
-      mediaRecorderRef.current.stop();
-      setIsRecording(false);
+    if (processorRef.current) {
+      processorRef.current.disconnect();
+      processorRef.current = null;
     }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
+
     if (audioContextRef.current) {
       audioContextRef.current.close();
       audioContextRef.current = null;
     }
-    if (animationFrameRef.current) {
-      cancelAnimationFrame(animationFrameRef.current);
+
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
     }
-    setAudioLevel(0);
-  };
 
-  const monitorAudioLevel = () => {
-    if (!analyserRef.current) return;
-
-    const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
-
-    const updateLevel = () => {
-      if (!analyserRef.current) return;
-
-      analyserRef.current.getByteFrequencyData(dataArray);
-      const average = dataArray.reduce((a, b) => a + b) / dataArray.length;
-      setAudioLevel(Math.min(100, (average / 255) * 100));
-
-      animationFrameRef.current = requestAnimationFrame(updateLevel);
-    };
-
-    updateLevel();
+    setIsRecording(false);
   };
 
   const toggleRecording = () => {
@@ -146,117 +142,81 @@ export default function AudioStreamingApp() {
   }, []);
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-indigo-800 via-purple-800 to-pink-700 p-6">
-      <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl p-8">
-        {/* Header */}
-        <h1 className="text-3xl font-extrabold text-center text-gray-800 mb-8">
-          🎙️ Live Audio Stream
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 to-indigo-100 p-4">
+      <div className="w-full max-w-sm bg-white rounded-lg shadow-lg p-6">
+        <h1 className="text-xl font-bold text-center text-gray-800 mb-6">
+          Audio Stream
         </h1>
 
         {/* Connection Status */}
         <div className="mb-6">
-          <div className="flex justify-between items-center mb-3">
-            <span className="text-gray-600 font-medium">Connection</span>
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-gray-600">Connection:</span>
             <div className="flex items-center space-x-2">
               {isConnected ? (
-                <Wifi className="w-5 h-5 text-green-500" />
+                <Wifi className="w-4 h-4 text-green-500" />
               ) : (
-                <WifiOff className="w-5 h-5 text-red-500" />
+                <WifiOff className="w-4 h-4 text-red-500" />
               )}
-              <span
-                className={`font-semibold ${
-                  isConnected ? "text-green-600" : "text-red-600"
-                }`}
-              >
+              <span className={isConnected ? "text-green-600" : "text-red-600"}>
                 {connectionStatus}
               </span>
             </div>
           </div>
 
-          <div className="flex gap-3">
+          <div className="grid grid-cols-2 gap-2">
             <button
               onClick={connectWebSocket}
               disabled={isConnected}
-              className="flex-1 py-2 rounded-xl bg-green-500 hover:bg-green-600 disabled:bg-gray-300 text-white font-semibold shadow transition"
+              className="py-2 px-4 bg-green-500 hover:bg-green-600 disabled:bg-gray-300 text-white rounded"
             >
               Connect
             </button>
             <button
               onClick={disconnectWebSocket}
               disabled={!isConnected}
-              className="flex-1 py-2 rounded-xl bg-red-500 hover:bg-red-600 disabled:bg-gray-300 text-white font-semibold shadow transition"
+              className="py-2 px-4 bg-red-500 hover:bg-red-600 disabled:bg-gray-300 text-white rounded"
             >
               Disconnect
             </button>
           </div>
         </div>
 
-        {/* Audio Level */}
-        {isRecording && (
-          <div className="mb-8">
-            <div className="flex justify-between text-sm mb-2 text-gray-600">
-              <span>Audio Level</span>
-              <span>{Math.round(audioLevel)}%</span>
-            </div>
-            <div className="w-full h-3 bg-gray-200 rounded-full overflow-hidden">
-              <div
-                className="h-3 bg-gradient-to-r from-green-400 to-blue-500 transition-all duration-200"
-                style={{ width: `${audioLevel}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Record Button */}
-        <div className="text-center">
+        {/* Recording Control */}
+        <div className="text-center mb-6">
           <button
             onClick={toggleRecording}
             disabled={!isConnected}
-            className={`w-24 h-24 rounded-full flex items-center justify-center text-white transition transform hover:scale-110 disabled:opacity-40 shadow-xl ${
+            className={`w-16 h-16 rounded-full flex items-center justify-center text-white disabled:opacity-40 ${
               isRecording
-                ? "bg-red-500 animate-pulse hover:bg-red-600"
-                : "bg-green-500 hover:bg-green-600"
+                ? "bg-red-500 hover:bg-red-600"
+                : "bg-blue-500 hover:bg-blue-600"
             }`}
           >
             {isRecording ? (
-              <MicOff className="w-10 h-10" />
+              <MicOff className="w-6 h-6" />
             ) : (
-              <Mic className="w-10 h-10" />
+              <Mic className="w-6 h-6" />
             )}
           </button>
 
-          <p
-            className={`mt-4 text-lg font-bold ${
-              isRecording ? "text-red-600" : "text-gray-700"
-            }`}
-          >
-            {isRecording ? "Recording..." : "Tap to Start"}
-          </p>
-          <p className="text-sm text-gray-500">
-            {isRecording
-              ? "Streaming audio to server"
-              : "Connect to server to begin"}
+          <p className="mt-2 font-medium">
+            {isRecording ? "Recording" : "Start Recording"}
           </p>
         </div>
 
         {/* Status */}
-        <div className="mt-8 bg-gray-50 rounded-xl p-4 text-sm text-gray-700 border">
-          <h3 className="font-semibold mb-2 text-gray-800">Status Info</h3>
-          <p>
-            WebSocket:{" "}
-            <span
-              className={isConnected ? "text-green-600" : "text-red-600"}
-            >
-              {connectionStatus}
-            </span>
-          </p>
-          <p>
-            Microphone:{" "}
+        <div className="bg-gray-50 rounded p-3 text-sm">
+          <div className="flex justify-between">
+            <span>Status:</span>
             <span className={isRecording ? "text-green-600" : "text-gray-500"}>
-              {isRecording ? "Active" : "Inactive"}
+              {isRecording ? "Streaming" : "Idle"}
             </span>
-          </p>
-          <p>Server: ws://localhost:3001</p>
+          </div>
+          <div className="flex justify-between mt-1">
+            <span>Server:</span>
+            <span className="text-gray-600">ws://localhost:3001</span>
+          </div>
         </div>
       </div>
     </div>
